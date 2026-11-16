@@ -4528,22 +4528,106 @@ public:
                         UINT extraFlags,
                         std::unique_ptr<ModalComponentManager::Callback>&& callback)
         : WindowsMessageBoxBase (opts.getAssociatedComponent(), std::move (callback)),
-          flags (extraFlags | getMessageBoxFlags (opts.getIconType())),
-          title (opts.getTitle()), message (opts.getMessage())
+          options (opts), flags (extraFlags | getMessageBoxFlags (opts.getIconType())
+                                  | (UINT) (jlimit (0, jmax (0, jmin (3, opts.getNumButtons()) - 1), opts.getDefaultButton()) * MB_DEFBUTTON2))
     {
     }
 
     int getResult() override
     {
-        const auto result = MessageBox (getParentHWND(), message.toWideCharPointer(), title.toWideCharPointer(), flags);
+        auto* previous = activeMessageBox;
+        activeMessageBox = this;
+        const auto hook = SetWindowsHookEx (WH_CBT, &messageBoxHook, nullptr, GetCurrentThreadId());
+        if (hook == nullptr)
+        {
+            activeMessageBox = previous;
+            return -1;
+        }
 
+        const auto result = MessageBox (getParentHWND(), options.getMessage().toWideCharPointer(), options.getTitle().toWideCharPointer(), flags);
+        UnhookWindowsHookEx (hook);
+        activeMessageBox = previous;
+
+        if (result == 0) return -1;
         if (result == IDYES || result == IDOK)     return 0;
-        if (result == IDNO && ((flags & 1) != 0))  return 1;
+        if (result == IDNO)                        return 1;
+        if (result == IDCANCEL && (flags & MB_TYPEMASK) == MB_OKCANCEL) return 1;
 
         return 2;
     }
 
 private:
+    static LRESULT CALLBACK messageBoxHook (int code, WPARAM wParam, LPARAM lParam)
+    {
+        if (activeMessageBox != nullptr)
+        {
+            if (code == HCBT_CREATEWND && activeMessageBox->dialog == nullptr)
+            {
+                WCHAR className[16]{};
+                GetClassNameW ((HWND) wParam, className, 16);
+                if (wcscmp (className, L"#32770") == 0)
+                    activeMessageBox->dialog = (HWND) wParam;
+            }
+            else if (code == HCBT_ACTIVATE && (HWND) wParam == activeMessageBox->dialog)
+            {
+                activeMessageBox->setButtonLabels ((HWND) wParam);
+                activeMessageBox = nullptr;
+            }
+        }
+
+        return CallNextHookEx (nullptr, code, wParam, lParam);
+    }
+
+    void setButtonLabels (HWND dialog) const
+    {
+        const bool isOkCancel = (flags & MB_TYPEMASK) == MB_OKCANCEL;
+        const int ids[] = { isOkCancel || options.getNumButtons() <= 1 ? IDOK : IDYES,
+                            isOkCancel ? IDCANCEL : IDNO, IDCANCEL };
+        const int count = jmin (3, options.getNumButtons());
+        HWND buttons[3]{};
+        RECT rects[3]{};
+        int widths[3]{};
+        int extraWidth = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            buttons[i] = GetDlgItem (dialog, ids[i]);
+            if (buttons[i] == nullptr)
+                return;
+        }
+
+        for (int i = 0; i < count; ++i)
+        {
+            GetWindowRect (buttons[i], &rects[i]);
+            MapWindowPoints (nullptr, dialog, (POINT*) &rects[i], 2);
+            const auto text = options.getButtonText (i);
+            SetWindowTextW (buttons[i], text.toWideCharPointer());
+            HDC dc = GetDC (buttons[i]);
+            const auto font = (HFONT) SendMessage (buttons[i], WM_GETFONT, 0, 0);
+            const auto oldFont = SelectObject (dc, font);
+            SIZE size{};
+            GetTextExtentPoint32W (dc, text.toWideCharPointer(), (int) wcslen (text.toWideCharPointer()), &size);
+            SelectObject (dc, oldFont);
+            ReleaseDC (buttons[i], dc);
+            widths[i] = jmax ((int) (rects[i].right - rects[i].left), (int) size.cx + 24);
+            extraWidth += widths[i] - (rects[i].right - rects[i].left);
+        }
+
+        RECT window{};
+        GetWindowRect (dialog, &window);
+        SetWindowPos (dialog, nullptr, window.left - extraWidth / 2, window.top,
+                      window.right - window.left + extraWidth, window.bottom - window.top,
+                      SWP_NOZORDER | SWP_NOACTIVATE);
+        int x = rects[0].left;
+        for (int i = 0; i < count; ++i)
+        {
+            if (i > 0)
+                x += rects[i].left - rects[i - 1].right;
+            SetWindowPos (buttons[i], nullptr, x, rects[i].top, widths[i], rects[i].bottom - rects[i].top,
+                          SWP_NOZORDER | SWP_NOACTIVATE);
+            x += widths[i];
+        }
+    }
+
     static UINT getMessageBoxFlags (MessageBoxIconType iconType) noexcept
     {
         // this window can get lost behind JUCE windows which are set to be alwaysOnTop
@@ -4566,11 +4650,15 @@ private:
         return static_cast<UINT> (MB_TASKMODAL | MB_SETFOREGROUND | topmostFlag | iconFlags);
     }
 
+    static thread_local PreVistaMessageBox* activeMessageBox;
+    HWND dialog = nullptr;
+    const MessageBoxOptions options;
     const UINT flags;
-    const String title, message;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PreVistaMessageBox)
 };
+
+thread_local PreVistaMessageBox* PreVistaMessageBox::activeMessageBox = nullptr;
 
 using TaskDialogIndirectFunc = HRESULT (WINAPI*) (const TASKDIALOGCONFIG*, INT*, INT*, BOOL*);
 static TaskDialogIndirectFunc taskDialogIndirect = nullptr;
@@ -4581,7 +4669,7 @@ public:
     WindowsTaskDialog (const MessageBoxOptions& opts,
                        std::unique_ptr<ModalComponentManager::Callback>&& callback)
         : WindowsMessageBoxBase (opts.getAssociatedComponent(), std::move (callback)),
-          iconType (opts.getIconType()),
+          iconType (opts.getIconType()), defaultButton (opts.getDefaultButton()),
           title (opts.getTitle()), message (opts.getMessage()),
           button1 (opts.getButtonText (0)), button2 (opts.getButtonText (1)), button3 (opts.getButtonText (2))
     {
@@ -4629,15 +4717,23 @@ public:
 
         for (const auto* buttonText : { &button1, &button2, &button3 })
             if (buttonText->isNotEmpty())
-                buttons.push_back ({ (int) buttons.size(), buttonText->toWideCharPointer() });
+                buttons.push_back ({ 100 + (int) buttons.size(), buttonText->toWideCharPointer() });
 
         config.pButtons = buttons.data();
         config.cButtons = (UINT) buttons.size();
+        if (buttons.size() == 3)
+            config.dwFlags |= TDF_ALLOW_DIALOG_CANCELLATION;
+        if (! buttons.empty())
+            config.nDefaultButton = buttons[(size_t) jlimit (0, (int) buttons.size() - 1, defaultButton)].nButtonID;
 
         int buttonIndex = 0;
         taskDialogIndirect (&config, &buttonIndex, nullptr, nullptr);
 
-        return buttonIndex;
+        if (buttonIndex >= 100 && buttonIndex < 100 + (int) buttons.size())
+            return buttonIndex - 100;
+        if (buttonIndex == IDCANCEL && buttons.size() == 3)
+            return 2;
+        return buttons.empty() && buttonIndex == IDOK ? 0 : -1;
     }
 
     static bool loadTaskDialog()
@@ -4661,6 +4757,7 @@ public:
 
 private:
     MessageBoxIconType iconType;
+    int defaultButton;
     String title, message, button1, button2, button3;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WindowsTaskDialog)
@@ -4683,7 +4780,7 @@ static std::unique_ptr<WindowsMessageBoxBase> createMessageBox (const MessageBox
     {
         const auto numButtons = options.getNumButtons();
 
-        if (numButtons == 3)
+        if (numButtons >= 3)
             return MB_YESNOCANCEL;
 
         if (numButtons == 2)
@@ -4770,9 +4867,9 @@ bool JUCE_CALLTYPE NativeMessageBox::showOkCancelBox (MessageBoxIconType iconTyp
 
 int JUCE_CALLTYPE NativeMessageBox::showYesNoCancelBox (MessageBoxIconType iconType,
                                                         const String& title, const String& message,
-                                                        const String& /* button1Text */,
-                                                        const String& /* button2Text */,
-                                                        const String& /* button3Text */,
+                                                        const String& button1Text,
+                                                        const String& button2Text,
+                                                        const String& button3Text,
                                                         Component* associatedComponent,
                                                         ModalComponentManager::Callback* callback)
 {
@@ -4780,9 +4877,9 @@ int JUCE_CALLTYPE NativeMessageBox::showYesNoCancelBox (MessageBoxIconType iconT
                          .withIconType (iconType)
                          .withTitle (title)
                          .withMessage (message)
-                         .withButton (TRANS("Yes"))
-                         .withButton (TRANS("No"))
-                         .withButton (TRANS("Cancel"))
+                         .withButton (button1Text.isNotEmpty() ? button1Text : TRANS("Yes"))
+                         .withButton (button2Text.isNotEmpty() ? button2Text : TRANS("No"))
+                         .withButton (button3Text.isNotEmpty() ? button3Text : TRANS("Cancel"))
                          .withAssociatedComponent (associatedComponent),
                        callback, AlertWindowMappings::yesNoCancel);
 }

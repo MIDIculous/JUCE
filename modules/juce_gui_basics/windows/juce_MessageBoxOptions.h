@@ -82,7 +82,10 @@ public:
         Generally up to 3 buttons are supported for dialog boxes, so adding any more
         than this may have no effect.
     */
-    MessageBoxOptions withButton (const String& text) const                 { auto copy = *this; copy.buttons.add (text); return copy; }
+    MessageBoxOptions withButton (const String& text) const                 { auto copy = *this; if (text.isNotEmpty()) copy.buttons.add (text); return copy; }
+
+    /** Sets the zero-based default button index for native Windows dialogs. */
+    MessageBoxOptions withDefaultButton (int index) const                   { return with (*this, &MessageBoxOptions::defaultButton, index); }
 
     /** The component that the dialog box should be associated with. */
     MessageBoxOptions withAssociatedComponent (Component* component) const  { return with (*this, &MessageBoxOptions::associatedComponent, component); }
@@ -118,6 +121,9 @@ public:
     */
     String getButtonText (int buttonIndex) const             { return buttons[buttonIndex]; }
 
+    /** Returns the zero-based default button index. */
+    int getDefaultButton() const noexcept                    { return defaultButton; }
+
     /** Returns the component that the dialog box is associated with.
 
         @see withAssociatedComponent
@@ -137,6 +143,7 @@ private:
     MessageBoxIconType iconType = MessageBoxIconType::InfoIcon;
     String title, message;
     StringArray buttons;
+    int defaultButton = 0;
     WeakReference<Component> associatedComponent;
 };
 
