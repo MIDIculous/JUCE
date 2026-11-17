@@ -128,7 +128,13 @@ void Thread::startThread()
     if (threadHandle.get() == nullptr)
     {
         launchThread();
+       #if JUCE_MAC || JUCE_IOS
+        // Normal threads receive their QoS when created; POSIX priority zero starves them under load.
+        if (threadPriority >= 8)
+            setThreadPriority (threadHandle.get(), threadPriority);
+       #else
         setThreadPriority (threadHandle.get(), threadPriority);
+       #endif
         startSuspensionEvent.signal();
     }
 }
@@ -260,6 +266,11 @@ bool Thread::setPriority (int newPriority)
         return setCurrentThreadPriority (newPriority);
 
     const ScopedLock sl (startStopLock);
+
+   #if JUCE_MAC || JUCE_IOS
+    if (newPriority < 8 && newPriority == threadPriority)
+        return true;
+   #endif
 
    #if JUCE_ANDROID
     bool isRealtime = (newPriority == realtimeAudioPriority);

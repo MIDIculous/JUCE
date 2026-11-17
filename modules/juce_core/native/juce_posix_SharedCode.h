@@ -907,6 +907,14 @@ void Thread::launchThread()
     {
         attrPtr = &attr;
         pthread_attr_setstacksize (attrPtr, threadStackSize);
+       #if JUCE_MAC || JUCE_IOS
+        if (threadPriority < 8)
+        {
+            const auto qos = threadPriority >= 7 ? QOS_CLASS_USER_INITIATED
+                           : threadPriority >= 5 ? QOS_CLASS_DEFAULT : QOS_CLASS_UTILITY;
+            pthread_attr_set_qos_class_np (attrPtr, qos, 0);
+        }
+       #endif
     }
 
 
