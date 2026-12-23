@@ -258,6 +258,10 @@ private:
 
     void closeConnection()
     {
+        // cancel() calls this on another thread. Closing the request there makes the waiting call fail, and the thread
+        // that waited then closes too, so without this lock both could close the same handle.
+        const ScopedLock lock (createConnectionLock);
+
         HINTERNET requestCopy = request;
 
         request = nullptr;

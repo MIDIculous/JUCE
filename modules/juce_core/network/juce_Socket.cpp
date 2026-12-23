@@ -365,6 +365,33 @@ namespace SocketHelpers
         return nullptr;
     }
 
+    // True when the caller runs in a ThreadPoolJob that was told to exit.
+    static bool currentJobShouldExit()
+    {
+        const auto* job = ThreadPoolJob::getCurrentThreadPoolJob();
+        return job != nullptr && job->shouldExit();
+    }
+
+    // Waits until a socket that is connecting is connected. Gives up after the timeout (never if it is negative),
+    // and soon after the ThreadPoolJob it runs in was told to exit, so that ending the job does not take the whole timeout.
+    static bool waitForConnection (std::atomic<int>& handle, CriticalSection& readLock, int timeOutMillisecs)
+    {
+        const auto startTime = Time::getMillisecondCounter();
+
+        while (! currentJobShouldExit())
+        {
+            if (timeOutMillisecs >= 0 && (int) (Time::getMillisecondCounter() - startTime) > timeOutMillisecs)
+                return false;
+
+            const auto readiness = waitForReadiness (handle, readLock, false, 50);
+
+            if (readiness != 0)
+                return readiness == 1;
+        }
+
+        return false;
+    }
+
     static bool connectSocket (std::atomic<int>& handle,
                                CriticalSection& readLock,
                                const String& hostName,
@@ -375,7 +402,7 @@ namespace SocketHelpers
 
         if (auto* info = getAddressInfo (false, hostName, portNumber))
         {
-            for (auto* i = info; i != nullptr; i = i->ai_next)
+            for (auto* i = info; i != nullptr && ! currentJobShouldExit(); i = i->ai_next)
             {
                 auto newHandle = socket (i->ai_family, i->ai_socktype, 0);
 
@@ -395,8 +422,7 @@ namespace SocketHelpers
                         {
                             std::atomic<int> cvHandle { (int) newHandle };
 
-                            if (waitForReadiness (cvHandle, readLock, false, timeOutMillisecs) == 1)
-                                success = true;
+                            success = waitForConnection (cvHandle, readLock, timeOutMillisecs);
                         }
                     }
 
