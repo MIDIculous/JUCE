@@ -1041,14 +1041,20 @@ public:
 
         if (! connection->start (owner, webInputListener))
         {
-            connection.reset();
+            const auto errorCode = connection->getErrorCode();
+
+            {
+                // cancel() may be using the connection on another thread, and holds this lock while it does.
+                const ScopedLock lock (createConnectionLock);
+                connection.reset();
+            }
 
             if (@available (macOS 10.10, *))
                 return false;
 
             // Workaround for macOS versions below 10.10 where HTTPS POST requests with keep-alive
             // fail with the NSURLErrorNetworkConnectionLost error code.
-            if (numRetries == 0 && connection->getErrorCode() == NSURLErrorNetworkConnectionLost)
+            if (numRetries == 0 && errorCode == NSURLErrorNetworkConnectionLost)
                 return connect (webInputListener, ++numRetries);
 
             return false;
